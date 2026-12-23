@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.1
+
+### Added
+
+- `--accept-unenforced <names>` leaves the named default restrictions out of
+  the `[landrun:warn]` message printed when the kernel cannot enforce them,
+  e.g. `--accept-unenforced udp,unix` (#72). Restrictions that are not named
+  are still reported, and named ones are still enforced on kernels that
+  support them.
+
+### Fixed
+
+- `--env KEY=a,b` now passes the whole value; previously it was cut at the
+  comma (#73). As a result, `--env` no longer accepts comma-separated lists:
+  use `--env HOME --env USER` instead of `--env HOME,USER`. Path and port flags
+  still accept them.
+
 ## 0.2.0
 
 ### ⚠️ Breaking changes

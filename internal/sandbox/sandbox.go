@@ -3,6 +3,7 @@ package sandbox
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/landlock-lsm/go-landlock/landlock"
 	"github.com/landlock-lsm/go-landlock/landlock/syscall"
@@ -26,6 +27,10 @@ type Config struct {
 	RestrictBindTCP          bool
 	RestrictBindUDP          bool
 	IgnoreMissingPaths       bool
+	// AcceptUnenforced names default restrictions (see UnenforcedNames) not to
+	// warn about if the kernel cannot enforce them. They are still enforced
+	// if it can.
+	AcceptUnenforced []string
 	// Audit logging configuration (Landlock ABI V7+).
 	DisableLogOriginating bool
 	EnableLogSubprocesses bool
@@ -228,6 +233,9 @@ func Apply(cfg Config) error {
 	}
 	for _, w := range rep.warnings {
 		log.Warn("%s", w)
+	}
+	if len(rep.accepted) > 0 {
+		log.Info("Not enforced on this kernel, accepted with --accept-unenforced: %s", strings.Join(rep.accepted, ", "))
 	}
 
 	if len(allRules) == 0 {

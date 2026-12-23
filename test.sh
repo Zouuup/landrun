@@ -709,7 +709,17 @@ run_test_strict "Strict mode runs a plain sandbox on any ABI" \
     "./landrun --log-level error --rox /usr --ro /lib --ro /lib64 --add-exec --ldd -- true" \
     0
 
+run_test_strict "accept-unenforced silences the warning for named restrictions" \
+    "[ -z \"\$(./landrun --rox /usr --ro /lib --ro /lib64 --add-exec --ldd --accept-unenforced truncate,ioctl,unix,tcp,udp,scoped -- true 2>&1)\" ]" \
+    0
+run_test_strict "accept-unenforced rejects unknown names" \
+    "./landrun --rox /usr --accept-unenforced udp,bogus -- true" \
+    1
+
 if abi_below 10; then
+    run_test_strict "accept-unenforced keeps warning about restrictions not named" \
+        "./landrun --rox /usr --ro /lib --ro /lib64 --add-exec --ldd --accept-unenforced unix -- true 2>&1 | grep -q 'not enforced: .*UDP'" \
+        0
     run_test_strict "Strict mode warns about unenforced default restrictions" \
         "./landrun --log-level error --rox /usr --ro /lib --ro /lib64 --add-exec --ldd -- true 2>&1 | grep -q 'not enforced: .*UDP'" \
         0

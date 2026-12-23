@@ -17,7 +17,7 @@ import (
 )
 
 // Version is the current version of landrun
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 func newApp() *cli.Command {
 	return &cli.Command{
@@ -88,6 +88,13 @@ func newApp() *cli.Command {
 				Name:  "best-effort",
 				Usage: "Run even if the kernel cannot enforce options passed explicitly (e.g. --connect-udp needs Landlock ABI v10), skipping those restrictions with a warning; without Landlock (or on ABI v1 with --rw/--rwx on a directory) the command runs unsandboxed",
 				Value: false,
+			},
+			&cli.StringSliceFlag{
+				Name:  "accept-unenforced",
+				Usage: "Do not warn if the kernel cannot enforce these default restrictions (" + strings.Join(sandbox.UnenforcedNames, ", ") + "); they are still enforced if it can",
+				Validator: func(vals []string) error {
+					return sandbox.ValidateUnenforcedNames(splitList(vals))
+				},
 			},
 			&cli.StringSliceFlag{
 				Name:  "env",
@@ -211,6 +218,7 @@ func buildConfig(c *cli.Command, binary string, libPaths []string) sandbox.Confi
 		RestrictBindTCP:          c.Bool("restrict-bind-tcp"),
 		RestrictBindUDP:          c.Bool("restrict-bind-udp"),
 		IgnoreMissingPaths:       c.Bool("ignore-missing"),
+		AcceptUnenforced:         listFlag(c, "accept-unenforced"),
 		DisableLogOriginating:    c.Bool("log-disable-originating"),
 		EnableLogSubprocesses:    c.Bool("log-enable-subprocesses"),
 		DisableLogSubdomains:     c.Bool("log-disable-subdomains"),

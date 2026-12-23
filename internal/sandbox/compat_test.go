@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -135,5 +136,66 @@ func TestApplyStrictRejectsBeforeRestricting(t *testing.T) {
 	err := Apply(Config{UnrestrictedFilesystem: true, UnrestrictedScoped: true, ConnectUDPPorts: []int{53}})
 	if err == nil || !strings.Contains(err.Error(), "needs ABI v10") {
 		t.Fatalf("Apply err = %v, want ABI v10 requirement error", err)
+	}
+}
+
+func TestCheckCompatibilityAcceptUnenforced(t *testing.T) {
+	tests := []struct {
+		name         string
+		cfg          Config
+		abi          int
+		wantWarn     string // substring of the only warning; empty means none
+		notWarn      string // must not appear in the warning
+		wantAccepted int
+		wantSkipped  int
+	}{
+		{name: "all missing accepted", abi: 8, wantAccepted: 2,
+			cfg: Config{AcceptUnenforced: []string{"udp", "unix"}}},
+		{name: "others still warned", abi: 8, wantAccepted: 1, wantWarn: "pathname UNIX", notWarn: "UDP",
+			cfg: Config{AcceptUnenforced: []string{"udp"}}},
+		{name: "older kernel still warns about the rest", abi: 3, wantAccepted: 2, wantWarn: "TCP bind/connect", notWarn: "UDP",
+			cfg: Config{AcceptUnenforced: []string{"udp", "unix"}}},
+		{name: "nothing to accept if enforced", abi: 10,
+			cfg: Config{AcceptUnenforced: []string{"udp", "unix"}}},
+		{name: "skipped explicit option still reported", abi: 9, wantAccepted: 1, wantSkipped: 1,
+			cfg: Config{BestEffort: true, ConnectUDPPorts: []int{53}, AcceptUnenforced: []string{"udp"}}},
+		{name: "disabled sandbox still reported", abi: 0, wantWarn: "disabled entirely", wantSkipped: 1,
+			cfg: Config{BestEffort: true, AcceptUnenforced: UnenforcedNames}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := checkCompatibility(tc.cfg, tc.abi)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := strings.Join(rep.warnings, "\n")
+			if (tc.wantWarn == "") != (len(rep.warnings) == 0) || !strings.Contains(all, tc.wantWarn) {
+				t.Errorf("warnings = %q, want %q", rep.warnings, tc.wantWarn)
+			}
+			if tc.notWarn != "" && strings.Contains(all, tc.notWarn) {
+				t.Errorf("warnings = %q, must not mention %q", rep.warnings, tc.notWarn)
+			}
+			if len(rep.accepted) != tc.wantAccepted || len(rep.skipped) != tc.wantSkipped {
+				t.Errorf("accepted = %q, skipped = %q; want %d and %d", rep.accepted, rep.skipped, tc.wantAccepted, tc.wantSkipped)
+			}
+		})
+	}
+
+	// Accepting a restriction must not relax strict mode.
+	_, err := checkCompatibility(Config{ConnectUDPPorts: []int{53}, AcceptUnenforced: []string{"udp"}}, 8)
+	if err == nil {
+		t.Error("explicit --connect-udp on ABI v8 should still fail in strict mode")
+	}
+}
+
+// TestUnenforcedNamesMatchDefaults checks that every default restriction
+// can be named, and that every name refers to one.
+func TestUnenforcedNamesMatchDefaults(t *testing.T) {
+	var got []string
+	for _, f := range defaultFeatures(Config{}) {
+		got = append(got, f.name)
+	}
+	if !slices.Equal(got, UnenforcedNames) {
+		t.Errorf("defaultFeatures names = %q, UnenforcedNames = %q", got, UnenforcedNames)
 	}
 }

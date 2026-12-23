@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	llsys "github.com/landlock-lsm/go-landlock/landlock/syscall"
@@ -31,7 +32,22 @@ type requirement struct {
 // kernels may not be able to enforce.
 type abiFeature struct {
 	abi  int
+	name string // as used by --accept-unenforced
 	what string
+}
+
+// UnenforcedNames lists the names accepted in Config.AcceptUnenforced, one
+// for each restriction in defaultFeatures.
+var UnenforcedNames = []string{"truncate", "ioctl", "unix", "tcp", "udp", "scoped"}
+
+// ValidateUnenforcedNames returns an error if names has an unknown entry.
+func ValidateUnenforcedNames(names []string) error {
+	for _, n := range names {
+		if !slices.Contains(UnenforcedNames, n) {
+			return fmt.Errorf("unknown restriction %q: must be one of %s", n, strings.Join(UnenforcedNames, ", "))
+		}
+	}
+	return nil
 }
 
 // errataSignalScoping is the Landlock erratum fixing signal scoping (ABI v6).
@@ -117,19 +133,19 @@ func defaultFeatures(cfg Config) []abiFeature {
 	var fs []abiFeature
 	if !cfg.UnrestrictedFilesystem {
 		fs = append(fs,
-			abiFeature{abiTruncate, "file truncation"},
-			abiFeature{abiIoctlDev, "device ioctl"},
-			abiFeature{abiResolveUnix, "pathname UNIX socket connections"},
+			abiFeature{abiTruncate, "truncate", "file truncation"},
+			abiFeature{abiIoctlDev, "ioctl", "device ioctl"},
+			abiFeature{abiResolveUnix, "unix", "pathname UNIX socket connections"},
 		)
 	}
 	if !cfg.UnrestrictedNetwork {
 		fs = append(fs,
-			abiFeature{abiTCP, "TCP bind/connect"},
-			abiFeature{abiUDP, "UDP bind/connect/send"},
+			abiFeature{abiTCP, "tcp", "TCP bind/connect"},
+			abiFeature{abiUDP, "udp", "UDP bind/connect/send"},
 		)
 	}
 	if !cfg.UnrestrictedScoped {
-		fs = append(fs, abiFeature{abiScoped, "abstract UNIX socket and signal scoping"})
+		fs = append(fs, abiFeature{abiScoped, "scoped", "abstract UNIX socket and signal scoping"})
 	}
 	return fs
 }
@@ -144,6 +160,10 @@ type compatReport struct {
 	warnings []string
 	// Both are always shown, at every log level: a restriction that is not
 	// applied must never go unnoticed.
+
+	// accepted lists default restrictions that are not enforced but were
+	// named in Config.AcceptUnenforced, so they are not warned about.
+	accepted []string
 }
 
 // checkCompatibility compares cfg against the kernel's Landlock ABI.
@@ -178,8 +198,14 @@ func checkCompatibility(cfg Config, abi int) (compatReport, error) {
 
 	var unenforced []string
 	for _, f := range defaultFeatures(cfg) {
-		if abi < f.abi {
-			unenforced = append(unenforced, fmt.Sprintf("%s (ABI v%d)", f.what, f.abi))
+		if abi >= f.abi {
+			continue
+		}
+		desc := fmt.Sprintf("%s (ABI v%d)", f.what, f.abi)
+		if slices.Contains(cfg.AcceptUnenforced, f.name) {
+			rep.accepted = append(rep.accepted, desc)
+		} else {
+			unenforced = append(unenforced, desc)
 		}
 	}
 	if len(unenforced) > 0 {
