@@ -576,3 +576,31 @@ func TestCommandNamedLikeFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestFlagParsingAcceptUnenforced(t *testing.T) {
+	run := func(args ...string) (sandbox.Config, error) {
+		app := newApp()
+		var cfg sandbox.Config
+		app.Writer, app.ErrWriter = io.Discard, io.Discard
+		app.Action = func(ctx context.Context, c *cli.Command) error {
+			cfg = buildConfig(c, "", nil)
+			return nil
+		}
+		err := app.Run(context.Background(), append(append([]string{"landrun"}, args...), "true"))
+		return cfg, err
+	}
+
+	cfg, err := run("--accept-unenforced", "udp,unix", "--accept-unenforced", "tcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"udp", "unix", "tcp"}; !reflect.DeepEqual(cfg.AcceptUnenforced, want) {
+		t.Errorf("AcceptUnenforced = %q, want %q", cfg.AcceptUnenforced, want)
+	}
+
+	for _, bad := range []string{"bogus", "udp,bogus", "UDP", ""} {
+		if _, err := run("--accept-unenforced", bad); err == nil {
+			t.Errorf("--accept-unenforced %q: expected an error", bad)
+		}
+	}
+}

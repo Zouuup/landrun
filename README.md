@@ -115,8 +115,9 @@ Put `--` before the command if it takes arguments starting with `-`, otherwise l
 - `--connect-udp <port>`: Allow connecting/sending to specified UDP port or port range (Landlock ABI v10+; can be specified multiple times or as comma-separated values). Also allows binding to ephemeral port 0, because the kernel implicitly binds an unbound UDP socket when it first sends
 - `--restrict-bind-tcp`: With `--unrestricted-network`, deny TCP binding except to `--bind-tcp` ports, even if none are given (Landlock ABI v4+). Has no effect without `--unrestricted-network`, where binding is already restricted
 - `--restrict-bind-udp`: Same as `--restrict-bind-tcp`, for UDP (Landlock ABI v10+). Binding to an ephemeral port (port 0, including the kernel's implicit bind when an unbound socket first sends) stays allowed so outgoing UDP keeps working
-- `--env <var>`: Environment variable to pass to the sandboxed command (format: KEY=VALUE or just KEY to pass current value)
+- `--env <var>`: Environment variable to pass to the sandboxed command (format: KEY=VALUE or just KEY to pass current value). Repeat the flag for each variable; commas are part of the value
 - `--best-effort`: Run even if the kernel cannot enforce options you passed explicitly, skipping those restrictions with a `[landrun:warn]` message. Without Landlock, or on ABI v1 with `--rw`/`--rwx` on a directory, the command then runs unsandboxed (also with a warning) [default: disabled]
+- `--accept-unenforced <name>`: Do not warn if the kernel cannot enforce this default restriction: `truncate`, `ioctl`, `unix`, `tcp`, `udp` or `scoped` (can be specified multiple times or as comma-separated values). Only the warning changes: the restriction is still enforced on kernels that support it
 - `--log-level <level>`: Set logging level (error, info, debug) [default: "error"]
 - `--unrestricted-network`: Allow unrestricted network access; `--connect-tcp`/`--connect-udp` are then ignored. If `--bind-tcp`/`--bind-udp` or `--restrict-bind-tcp`/`--restrict-bind-udp` are also given, outgoing access stays unrestricted but binding remains restricted for that protocol
 - `--unrestricted-filesystem`: Allows unrestricted filesystem access (disables all filesystem restrictions)
@@ -428,7 +429,7 @@ If you receive "permission denied" or similar errors:
    ```
    TCP rules need ABI v4 (Linux 6.7+); UDP rules need ABI v10 (Linux 7.2+).
 5. An error like `kernel supports Landlock ABI vN, but <option> needs ABI vM` means you asked for a restriction the kernel cannot enforce. Upgrade the kernel, drop that option, or add `--best-effort` to run without it.
-6. A `[landrun:warn] ... default restrictions are not enforced: ...` message is not an error: the command still runs, but those restrictions are not applied on this kernel.
+6. A `[landrun:warn] ... default restrictions are not enforced: ...` message is not an error: the command still runs, but those restrictions are not applied on this kernel. To silence it for restrictions you know about, name them with `--accept-unenforced`, e.g. `--accept-unenforced udp,unix`.
 
 ## Technical Details
 
@@ -465,6 +466,19 @@ landrun separates what you **explicitly asked for** from the **default restricti
   The table only applies to options that take effect: `--restrict-bind-*` and the `--bind-*` restrictions under `--unrestricted-network` count, but `--connect-*` is ignored with `--unrestricted-network` and `--unix` with `--unrestricted-filesystem`.
 
 - **Default restrictions**, such as denying UDP when you passed no UDP options, are enforced as far as the kernel supports them. Anything the kernel cannot enforce is listed in a `[landrun:warn]` message on stderr. Warnings are printed at every `--log-level`, and the command still runs.
+
+  If you already know that your kernel lacks some of them, `--accept-unenforced` leaves them out of the warning; anything you did not name is still reported. They are listed at `--log-level info` instead.
+
+  | Name | Default restriction | ABI |
+  |------|---------------------|-----|
+  | `truncate` | file truncation | v3 |
+  | `tcp` | TCP bind/connect | v4 |
+  | `ioctl` | device ioctl | v5 |
+  | `scoped` | abstract UNIX sockets and signals | v6 |
+  | `unix` | pathname UNIX socket connections | v9 |
+  | `udp` | UDP bind/connect/send | v10 |
+
+  It does not affect options you passed explicitly: those still need kernel support, and `--best-effort` still warns when it skips one or when the sandbox is disabled entirely.
 
 With `--best-effort`, landrun also runs when an explicit option needs a newer kernel. It skips that restriction and says so in a `[landrun:warn]` message. On ABI v1, `--rw`/`--rwx` on a directory disables the whole sandbox, because v1 cannot grant renames across directories; without Landlock, the command runs unsandboxed. Both are reported as warnings too.
 

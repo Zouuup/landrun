@@ -90,6 +90,13 @@ func newApp() *cli.Command {
 				Value: false,
 			},
 			&cli.StringSliceFlag{
+				Name:  "accept-unenforced",
+				Usage: "Do not warn if the kernel cannot enforce these default restrictions (" + strings.Join(sandbox.UnenforcedNames, ", ") + "); they are still enforced if it can",
+				Validator: func(vals []string) error {
+					return sandbox.ValidateUnenforcedNames(splitList(vals))
+				},
+			},
+			&cli.StringSliceFlag{
 				Name:  "env",
 				Usage: "Environment variables to pass to the sandboxed command (KEY=VALUE or just KEY to pass current value)",
 			},
@@ -211,6 +218,7 @@ func buildConfig(c *cli.Command, binary string, libPaths []string) sandbox.Confi
 		RestrictBindTCP:          c.Bool("restrict-bind-tcp"),
 		RestrictBindUDP:          c.Bool("restrict-bind-udp"),
 		IgnoreMissingPaths:       c.Bool("ignore-missing"),
+		AcceptUnenforced:         listFlag(c, "accept-unenforced"),
 		DisableLogOriginating:    c.Bool("log-disable-originating"),
 		EnableLogSubprocesses:    c.Bool("log-enable-subprocesses"),
 		DisableLogSubdomains:     c.Bool("log-disable-subdomains"),
