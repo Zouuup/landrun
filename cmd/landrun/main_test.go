@@ -152,6 +152,42 @@ func TestFlagParsingCommaSeparatedUDPPorts(t *testing.T) {
 	}
 }
 
+// TestEnvValueKeepsCommas checks that a comma inside a --env value is kept,
+// while the comma-separated list syntax still works for path and port flags.
+func TestEnvValueKeepsCommas(t *testing.T) {
+	app := newApp()
+	var gotEnv []string
+	var capturedCfg sandbox.Config
+	app.Action = func(ctx context.Context, c *cli.Command) error {
+		gotEnv = processEnvironmentVars(c.StringSlice("env"))
+		capturedCfg = buildConfig(c, "", nil)
+		return nil
+	}
+
+	args := []string{
+		"landrun",
+		"--env", "LANDRUN_TEST_LIST=a,b",
+		"--env", "LANDRUN_TEST_OTHER=c",
+		"--ro", "/usr,/lib",
+		"--bind-tcp", "80,443",
+		"true",
+	}
+	if err := app.Run(context.Background(), args); err != nil {
+		t.Fatalf("unexpected error running app: %v", err)
+	}
+
+	wantEnv := []string{"LANDRUN_TEST_LIST=a,b", "LANDRUN_TEST_OTHER=c"}
+	if !reflect.DeepEqual(gotEnv, wantEnv) {
+		t.Errorf("env = %q, want %q", gotEnv, wantEnv)
+	}
+	if want := []string{"/usr", "/lib"}; !reflect.DeepEqual(capturedCfg.ReadOnlyPaths, want) {
+		t.Errorf("ReadOnlyPaths = %q, want %q", capturedCfg.ReadOnlyPaths, want)
+	}
+	if want := []int{80, 443}; !reflect.DeepEqual(capturedCfg.BindTCPPorts, want) {
+		t.Errorf("BindTCPPorts = %v, want %v", capturedCfg.BindTCPPorts, want)
+	}
+}
+
 func TestParsePortSpecs(t *testing.T) {
 	tests := []struct {
 		name    string

@@ -24,6 +24,9 @@ func newApp() *cli.Command {
 		Name:    "landrun",
 		Usage:   "Run a command in a Landlock sandbox",
 		Version: Version,
+		// Lists are split by listFlag instead, so that commas inside a --env
+		// value are kept.
+		DisableSliceFlagSeparator: true,
 		Flags: []cli.Flag{
 			&cli.StringFlag{
 				Name:    "log-level",
@@ -172,14 +175,14 @@ func newApp() *cli.Command {
 }
 
 func buildConfig(c *cli.Command, binary string, libPaths []string) sandbox.Config {
-	readOnlyPaths := append([]string{}, c.StringSlice("ro")...)
-	readOnlyPaths = append(readOnlyPaths, c.StringSlice("rox")...)
+	readOnlyPaths := append([]string{}, listFlag(c, "ro")...)
+	readOnlyPaths = append(readOnlyPaths, listFlag(c, "rox")...)
 
-	readWritePaths := append([]string{}, c.StringSlice("rw")...)
-	readWritePaths = append(readWritePaths, c.StringSlice("rwx")...)
+	readWritePaths := append([]string{}, listFlag(c, "rw")...)
+	readWritePaths = append(readWritePaths, listFlag(c, "rwx")...)
 
-	readOnlyExecutablePaths := append([]string{}, c.StringSlice("rox")...)
-	readWriteExecutablePaths := append([]string{}, c.StringSlice("rwx")...)
+	readOnlyExecutablePaths := append([]string{}, listFlag(c, "rox")...)
+	readWriteExecutablePaths := append([]string{}, listFlag(c, "rwx")...)
 
 	if c.Bool("add-exec") && binary != "" {
 		readOnlyExecutablePaths = append(readOnlyExecutablePaths, binary)
@@ -196,7 +199,7 @@ func buildConfig(c *cli.Command, binary string, libPaths []string) sandbox.Confi
 		ReadWritePaths:           readWritePaths,
 		ReadOnlyExecutablePaths:  readOnlyExecutablePaths,
 		ReadWriteExecutablePaths: readWriteExecutablePaths,
-		UnixSocketPaths:          c.StringSlice("unix"),
+		UnixSocketPaths:          listFlag(c, "unix"),
 		BindTCPPorts:             portsFlag(c, "bind-tcp"),
 		ConnectTCPPorts:          portsFlag(c, "connect-tcp"),
 		BindUDPPorts:             portsFlag(c, "bind-udp"),
@@ -214,11 +217,26 @@ func buildConfig(c *cli.Command, binary string, libPaths []string) sandbox.Confi
 	}
 }
 
+// splitList splits each value of a list flag at commas, so that
+// `--ro /usr,/lib` and `--ro /usr --ro /lib` mean the same.
+func splitList(vals []string) []string {
+	var out []string
+	for _, v := range vals {
+		out = append(out, strings.Split(v, ",")...)
+	}
+	return out
+}
+
+// listFlag returns the comma-separated values of a list flag.
+func listFlag(c *cli.Command, name string) []string {
+	return splitList(c.StringSlice(name))
+}
+
 // parsePortSpecs expands port specs such as "8080" or "32000-32768" into
 // the list of individual ports they cover.
 func parsePortSpecs(specs []string) ([]int, error) {
 	var ports []int
-	for _, spec := range specs {
+	for _, spec := range splitList(specs) {
 		spec = strings.TrimSpace(spec)
 		startStr, endStr, isRange := strings.Cut(spec, "-")
 
