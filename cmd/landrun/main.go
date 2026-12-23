@@ -17,7 +17,7 @@ import (
 )
 
 // Version is the current version of landrun
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 func newApp() *cli.Command {
 	return &cli.Command{
