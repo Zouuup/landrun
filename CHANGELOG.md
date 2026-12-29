@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- `--ldd` no longer lets the sandboxed binary choose what it gets access to.
+  A crafted binary could name `/`, or any other directory or file, as a library
+  and be granted read and execute access to it. Library names must now be plain
+  file names, and libraries and the ELF interpreter are only added if they are
+  shared objects for the binary's architecture.
+
 ## 0.2.1
 
 ### Added
