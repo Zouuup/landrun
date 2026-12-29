@@ -127,7 +127,7 @@ Put `--` before the command if it takes arguments starting with `-`, otherwise l
 - `--log-enable-subprocesses`: Enable audit logging of denials after `execve(2)` in subprocesses (Landlock ABI v7+)
 - `--log-disable-subdomains`: Disable audit logging of denials from nested Landlock domains (Landlock ABI v7+)
 - `--add-exec`: Automatically adds the executing binary to --rox
-- `--ldd`: Automatically adds required libraries to --rox
+- `--ldd`: Automatically adds required libraries to --rox. The list comes from the binary itself, so an untrusted binary can use it to gain access to any shared object on the system; prefer explicit `--rox` paths for those
 
 ### Important Notes
 

@@ -1,10 +1,13 @@
 package elfdeps
 
 import (
+	"bytes"
 	"debug/elf"
+	"encoding/binary"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -228,11 +231,7 @@ func TestResolveSonamesUsesLdmapFallback(t *testing.T) {
 
 	tmpDir := t.TempDir()
 	tmp := filepath.Join(tmpDir, "libfake2.so")
-	f, err := os.Create(tmp)
-	if err != nil {
-		t.Fatalf("failed to create tmp file: %v", err)
-	}
-	f.Close()
+	writeFakeELF(t, tmp, elf.ET_DYN, elf.EM_X86_64)
 
 	ldconfigRunner = func() ([]byte, error) {
 		return []byte("libfake2.so (libc6,x86-64) => " + tmp + "\n"), nil
@@ -259,11 +258,7 @@ func TestResolveSonamesOriginExpansion(t *testing.T) {
 
 	libName := "liborigin.so"
 	libPath := filepath.Join(libDir, libName)
-	f, err := os.Create(libPath)
-	if err != nil {
-		t.Fatalf("failed to create lib file: %v", err)
-	}
-	f.Close()
+	writeFakeELF(t, libPath, elf.ET_DYN, elf.EM_X86_64)
 
 	// rpath using $ORIGIN should resolve to tmpDir/lib
 	rpaths1 := normalizeRpaths([]string{"$ORIGIN/lib"}, tmpDir)
@@ -463,5 +458,168 @@ func TestGetLdmapErrorAndMalformed(t *testing.T) {
 	}
 	if _, ok := m["libbad.so"]; ok {
 		t.Fatal("malformed line should not be in map")
+	}
+}
+
+// writeFakeELF writes a bare little-endian ELF64 header to path.
+func writeFakeELF(t *testing.T, path string, typ elf.Type, machine elf.Machine) {
+	t.Helper()
+	hdr := elf.Header64{
+		Type:      uint16(typ),
+		Machine:   uint16(machine),
+		Version:   uint32(elf.EV_CURRENT),
+		Ehsize:    64,
+		Phentsize: 56,
+		Shentsize: 64,
+	}
+	copy(hdr.Ident[:], elf.ELFMAG)
+	hdr.Ident[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	hdr.Ident[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	hdr.Ident[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+
+	var buf bytes.Buffer
+	if err := binary.Write(&buf, binary.LittleEndian, hdr); err != nil {
+		t.Fatalf("failed to encode ELF header: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("failed to write %s: %v", path, err)
+	}
+}
+
+func TestResolveSonamesRejectsNonLibraries(t *testing.T) {
+	original := ldconfigRunner
+	defer func() { ldconfigRunner = original }()
+	ldconfigRunner = func() ([]byte, error) { return nil, nil }
+
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "secret.txt"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("secret.txt", filepath.Join(dir, "libsecret.so")); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeELF(t, filepath.Join(dir, "libgood.so"), elf.ET_DYN, elf.EM_X86_64)
+	writeFakeELF(t, filepath.Join(dir, "libexec.so"), elf.ET_EXEC, elf.EM_X86_64)
+	writeFakeELF(t, filepath.Join(dir, "libarch.so"), elf.ET_DYN, elf.EM_AARCH64)
+
+	for _, soname := range []string{
+		"", ".", "..", "/", "sub", "secret.txt", "libsecret.so", "libexec.so", "libarch.so",
+		"../libgood.so", "sub/../libgood.so", filepath.Join(dir, "libgood.so"),
+	} {
+		if out := resolveSonames([]string{soname}, []string{"/", dir, sub}, elf.ELFCLASS64, elf.EM_X86_64); len(out) != 0 {
+			t.Errorf("DT_NEEDED %q resolved to %v, want nothing", soname, out)
+		}
+	}
+}
+
+// A candidate the dynamic linker would skip must not hide a usable library in a
+// later search directory.
+func TestResolveSonamesSkipsUnusableCandidate(t *testing.T) {
+	bad, good := t.TempDir(), t.TempDir()
+	writeFakeELF(t, filepath.Join(bad, "libx.so"), elf.ET_DYN, elf.EM_AARCH64)
+	want := filepath.Join(good, "libx.so")
+	writeFakeELF(t, want, elf.ET_DYN, elf.EM_X86_64)
+
+	out := resolveSonames([]string{"libx.so"}, []string{bad, good}, elf.ELFCLASS64, elf.EM_X86_64)
+	if len(out) != 1 || out[0] != want {
+		t.Fatalf("got %v, want [%s]", out, want)
+	}
+}
+
+// Ordinary linker flags are enough to make a binary claim it needs "." with an
+// rpath of "/", which used to grant access to the whole filesystem.
+func TestGetLibraryDependenciesHostileBinary(t *testing.T) {
+	if _, err := exec.LookPath("gcc"); err != nil {
+		t.Skip("gcc not found, skipping test")
+	}
+	dir := t.TempDir()
+	stub := filepath.Join(dir, "stub.so")
+	bin := filepath.Join(dir, "hostile")
+	for _, args := range [][]string{
+		{"-fPIC", "-shared", "-Wl,-soname,.", "-o", stub, "testdata/liba.c"},
+		{"-fPIC", "-shared", "-Wl,--no-as-needed", "-Wl,-rpath,/", "-o", bin, "testdata/liba.c", stub},
+	} {
+		if out, err := exec.Command("gcc", args...).CombinedOutput(); err != nil {
+			t.Fatalf("gcc %v: %v\n%s", args, err, out)
+		}
+	}
+
+	// Make sure the binary really carries the hostile entries.
+	f, err := elf.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	needed, rpaths := parseDynamic(f)
+	f.Close()
+	if !slices.Contains(needed, ".") || !slices.Contains(rpaths, "/") {
+		t.Fatalf("unexpected test binary: needed=%v rpaths=%v", needed, rpaths)
+	}
+
+	deps, err := GetLibraryDependencies(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dep := range deps {
+		st, err := os.Stat(dep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.IsDir() {
+			t.Errorf("hostile binary was granted %s", dep)
+		}
+	}
+}
+
+func TestGetLibraryDependenciesRejectsBadInterpreter(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// ELF header, one PT_INTERP program header, then the interpreter path.
+	bin := filepath.Join(dir, "hostile")
+	writeFakeELF(t, bin, elf.ET_DYN, elf.EM_X86_64)
+	data, err := os.ReadFile(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.LittleEndian.PutUint64(data[32:], 64) // e_phoff
+	binary.LittleEndian.PutUint16(data[56:], 1)  // e_phnum
+	interp := secret + "\x00"
+	buf := bytes.NewBuffer(data)
+	if err := binary.Write(buf, binary.LittleEndian, elf.Prog64{
+		Type:   uint32(elf.PT_INTERP),
+		Off:    64 + 56,
+		Filesz: uint64(len(interp)),
+		Memsz:  uint64(len(interp)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	buf.WriteString(interp)
+	if err := os.WriteFile(bin, buf.Bytes(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	f, err := elf.Open(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := parseInterp(f)
+	f.Close()
+	if got != secret {
+		t.Fatalf("unexpected test binary: interp=%q", got)
+	}
+
+	deps, err := GetLibraryDependencies(bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(deps, secret) {
+		t.Errorf("non-ELF interpreter %s was granted", secret)
 	}
 }

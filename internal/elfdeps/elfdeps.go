@@ -295,14 +295,43 @@ func normalizeRpaths(rpaths []string, origin string) []string {
 	return out
 }
 
+// isPlainSoname reports whether soname is a bare file name. DT_NEEDED comes from
+// the binary being sandboxed, so names that would resolve to a directory or
+// escape the search directory (".", "..", "../x", "a/b") must be rejected.
+func isPlainSoname(soname string) bool {
+	return soname != "" && soname != "." && soname != ".." && !strings.ContainsRune(soname, '/')
+}
+
+// isSharedObject reports whether path is a regular file containing an ELF
+// shared object (ET_DYN) for the given architecture. Everything we resolve is
+// granted read and execute access, so directories and arbitrary files must
+// never qualify.
+func isSharedObject(path string, class elf.Class, machine elf.Machine) bool {
+	// Check the file type first: opening e.g. a FIFO would block.
+	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	f, err := elf.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return f.Type == elf.ET_DYN && f.Class == class && f.Machine == machine
+}
+
 // resolveSingleSoname attempts to resolve a single soname using rpaths,
-// standard dirs and ldconfig fallback. It takes a pointer to ldmap so the
+// standard dirs and ldconfig fallback. Candidates that are not shared objects
+// for the given architecture are skipped. It takes a pointer to ldmap so the
 // caller can lazily populate and reuse it.
-func resolveSingleSoname(soname string, rpaths []string, stdDirs []string, preferredTag string, ldmap *map[string]string) string {
+func resolveSingleSoname(soname string, rpaths []string, stdDirs []string, class elf.Class, machine elf.Machine, ldmap *map[string]string) string {
+	if !isPlainSoname(soname) {
+		return ""
+	}
+
 	// check rpaths first
 	for _, rp := range rpaths {
 		candidate := filepath.Join(rp, soname)
-		if _, err := os.Stat(candidate); err == nil {
+		if isSharedObject(candidate, class, machine) {
 			return candidate
 		}
 	}
@@ -310,16 +339,16 @@ func resolveSingleSoname(soname string, rpaths []string, stdDirs []string, prefe
 	// then check standard dirs
 	for _, d := range stdDirs {
 		candidate := filepath.Join(d, soname)
-		if _, err := os.Stat(candidate); err == nil {
+		if isSharedObject(candidate, class, machine) {
 			return candidate
 		}
 	}
 
 	// fallback: consult parsed ldconfig map (populate lazily)
 	if *ldmap == nil {
-		*ldmap = getLdmap(preferredTag)
+		*ldmap = getLdmap(ldconfigMachineTag(class, machine))
 	}
-	if p, ok := (*ldmap)[soname]; ok {
+	if p, ok := (*ldmap)[soname]; ok && isSharedObject(p, class, machine) {
 		return p
 	}
 
@@ -331,14 +360,13 @@ func resolveSingleSoname(soname string, rpaths []string, stdDirs []string, prefe
 func resolveSonames(needed []string, rpaths []string, class elf.Class, machine elf.Machine) []string {
 	resolved := map[string]string{}
 	stdDirs := standardLibDirs(class, machine)
-	preferredTag := ldconfigMachineTag(class, machine)
 	var ldmap map[string]string
 
 	for _, soname := range needed {
 		if _, ok := resolved[soname]; ok {
 			continue
 		}
-		resolved[soname] = resolveSingleSoname(soname, rpaths, stdDirs, preferredTag, &ldmap)
+		resolved[soname] = resolveSingleSoname(soname, rpaths, stdDirs, class, machine, &ldmap)
 	}
 
 	out := []string{}
@@ -350,7 +378,10 @@ func resolveSonames(needed []string, rpaths []string, class elf.Class, machine e
 	return out
 }
 
-// GetLibraryDependencies returns a list of library paths that the given binary depends on
+// GetLibraryDependencies returns a list of library paths that the given binary
+// depends on. The binary's metadata is untrusted: only its interpreter and
+// libraries that are real shared objects are returned, never directories or
+// other files.
 func GetLibraryDependencies(binary string) ([]string, error) {
 	queue := []string{binary}
 	processed := map[string]struct{}{}
@@ -380,7 +411,7 @@ func GetLibraryDependencies(binary string) ([]string, error) {
 
 		// The first binary in the queue is the main one; grab its interpreter
 		if curr == binary {
-			if interpPath := parseInterp(f); interpPath != "" {
+			if interpPath := parseInterp(f); isSharedObject(interpPath, f.Class, f.Machine) {
 				finalMap[interpPath] = struct{}{}
 				queue = append(queue, interpPath)
 			}
